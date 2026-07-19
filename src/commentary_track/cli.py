@@ -16,6 +16,8 @@ from .providers import (
     PROVIDERS,
     TIERS,
     NoProviderAvailableError,
+    default_model,
+    normalize_language,
     pick_provider,
 )
 from .scenes import chapters_from_runtime, quiet_gaps, split_chapters
@@ -40,6 +42,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="Commentary persona (default: %(default)s)",
     )
     p.add_argument("--notes", type=Path, help="Optional file of production notes/trivia to weave in")
+    p.add_argument(
+        "--language",
+        help="Language for the commentary, as a code or name (e.g. 'ja' or 'Japanese'). "
+        "Also steers provider/model choice toward that language's benchmark leaders",
+    )
     p.add_argument("--chapter-minutes", type=float, default=10.0, help="Target chapter length (default: %(default)s)")
     p.add_argument("-o", "--outdir", type=Path, default=Path("commentary_out"), help="Output directory")
     p.add_argument(
@@ -130,6 +137,14 @@ def main(argv: list[str] | None = None) -> int:
         total_seconds = args.runtime * 60
         chapters = chapters_from_runtime(total_seconds, target_minutes=args.chapter_minutes)
 
+    lang_code = lang_name = None
+    if args.language:
+        try:
+            lang_code, lang_name = normalize_language(args.language)
+        except ValueError as e:
+            print(f"error: {e}", file=sys.stderr)
+            return 2
+
     continuous = args.continuous or args.style == "narrator"
     if continuous and not args.continuous:
         print("style 'narrator' implies --continuous: renarrating over a muted film")
@@ -155,15 +170,19 @@ def main(argv: list[str] | None = None) -> int:
                 )
         return 0
 
+    if lang_code and lang_code != "en":
+        print(f"language: {lang_name}")
+
     try:
         if args.provider == "auto":
-            provider, model = pick_provider(args.prefer)
+            provider, model = pick_provider(args.prefer, language=lang_code)
             if args.model:
                 model = args.model
-            print(f"auto-picked provider {provider.name!r} ({args.prefer} profile)")
+            profile = args.prefer + (f", {lang_name}-aware" if lang_code and lang_code != "en" else "")
+            print(f"auto-picked provider {provider.name!r} ({profile})")
         else:
             provider = PROVIDERS[args.provider]
-            model = args.model or provider.model_for(args.prefer).id
+            model = args.model or default_model(provider, args.prefer, lang_code)
             if provider.name == "anthropic" and not (
                 os.environ.get("ANTHROPIC_API_KEY") or os.environ.get("ANTHROPIC_AUTH_TOKEN")
             ):
@@ -183,6 +202,7 @@ def main(argv: list[str] | None = None) -> int:
         movie,
         persona=args.style,
         continuous=continuous,
+        language=lang_name,
         backend=backend,
     )
 
@@ -218,6 +238,7 @@ def main(argv: list[str] | None = None) -> int:
                 "title": args.title,
                 "style": args.style,
                 "continuous": continuous,
+                "language": lang_name or "English",
                 "provider": provider.name,
                 "model": model,
                 "outline": gen.outline,

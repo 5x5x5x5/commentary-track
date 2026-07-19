@@ -160,6 +160,64 @@ PREFERENCE_ORDER: dict[str, list[str]] = {
 }
 
 
+# ---------------------------------------------------------------------------
+# Languages
+#
+# Per-language provider boosts, grounded in July-2026 multilingual benchmarks
+# (Artificial Analysis multilingual indices, MMMLU, arena per-language
+# leaderboards): frontier Claude/Gemini lead overall; native Chinese models
+# (DeepSeek, Qwen, GLM, Kimi) match frontier on Chinese at far lower cost;
+# Gemini + Claude lead Japanese/Korean and lower-resource languages; Claude is
+# strongest at preserving tone/humor in European languages, with Mistral a
+# notable European specialist; Qwen is the top open-weight choice for CJK.
+# ---------------------------------------------------------------------------
+
+LANGUAGES: dict[str, str] = {
+    "en": "English", "zh": "Chinese", "ja": "Japanese", "ko": "Korean",
+    "fr": "French", "de": "German", "es": "Spanish", "it": "Italian",
+    "pt": "Portuguese", "nl": "Dutch", "pl": "Polish", "sv": "Swedish",
+    "ru": "Russian", "ar": "Arabic", "hi": "Hindi", "bn": "Bengali",
+    "id": "Indonesian", "vi": "Vietnamese", "th": "Thai", "tr": "Turkish",
+    "sw": "Swahili",
+}
+
+_EUROPEAN = ["anthropic", "openai", "mistral"]      # Claude for tone/humor; Mistral EU specialist
+_GEMINI_LED = ["google", "anthropic", "openai"]     # Gemini leads JA/KO + lower-resource langs
+
+# Providers moved to the front of the preference order for a language.
+LANGUAGE_PROVIDER_BOOST: dict[str, list[str]] = {
+    "zh": ["deepseek", "anthropic", "google"],
+    "ja": _GEMINI_LED, "ko": _GEMINI_LED,
+    "fr": _EUROPEAN, "de": _EUROPEAN, "es": _EUROPEAN, "it": _EUROPEAN,
+    "pt": _EUROPEAN, "nl": _EUROPEAN, "pl": _EUROPEAN, "sv": _EUROPEAN,
+    "ru": ["anthropic", "google", "openai"],
+    "ar": _GEMINI_LED, "hi": _GEMINI_LED, "bn": _GEMINI_LED, "id": _GEMINI_LED,
+    "vi": _GEMINI_LED, "th": _GEMINI_LED, "tr": _GEMINI_LED, "sw": _GEMINI_LED,
+}
+
+# On open-model hosts, Qwen is the best CJK choice — swap it in for those
+# languages when the user didn't pick a model explicitly.
+_QWEN_CJK = ("zh", "ja", "ko")
+LANGUAGE_MODEL_OVERRIDES: dict[tuple[str, str], str] = {
+    **{(lang, "groq"): "qwen/qwen3-32b" for lang in _QWEN_CJK},
+    **{(lang, "together"): "Qwen/Qwen2.5-72B-Instruct-Turbo" for lang in _QWEN_CJK},
+    **{(lang, "deepinfra"): "Qwen/Qwen2.5-72B-Instruct" for lang in _QWEN_CJK},
+    **{(lang, "openrouter"): "qwen/qwen3-235b-a22b" for lang in _QWEN_CJK},
+}
+
+
+def normalize_language(value: str) -> tuple[str, str]:
+    """Accept a code ('ja') or a name ('Japanese'); return (code, English name)."""
+    v = value.strip().lower()
+    if v in LANGUAGES:
+        return v, LANGUAGES[v]
+    for code, name in LANGUAGES.items():
+        if v == name.lower():
+            return code, name
+    known = ", ".join(f"{c} ({n})" for c, n in sorted(LANGUAGES.items()))
+    raise ValueError(f"unknown language {value!r}; known: {known}")
+
+
 class NoProviderAvailableError(RuntimeError):
     pass
 
@@ -168,19 +226,34 @@ def available_providers() -> list[str]:
     return [name for name, p in PROVIDERS.items() if p.key_set]
 
 
-def pick_provider(prefer: str = "quality") -> tuple[Provider, str]:
-    """The picker service: choose a provider + model from what you have keys for.
-
-    Walks the preference order for the chosen profile and returns the first
-    provider whose API key is present in the environment, with that provider's
-    default model for the profile.
-    """
+def preference_order(prefer: str, language: str | None = None) -> list[str]:
+    """Preference order for a profile, with language specialists boosted to the front."""
     if prefer not in PREFERENCE_ORDER:
         raise ValueError(f"unknown preference {prefer!r}; choose from {sorted(PREFERENCE_ORDER)}")
-    for name in PREFERENCE_ORDER[prefer]:
+    base = PREFERENCE_ORDER[prefer]
+    boost = LANGUAGE_PROVIDER_BOOST.get(language or "", [])
+    return boost + [name for name in base if name not in boost]
+
+
+def default_model(provider: Provider, prefer: str, language: str | None = None) -> str:
+    """The model to use on a provider for a tier, honoring language overrides."""
+    override = LANGUAGE_MODEL_OVERRIDES.get((language or "", provider.name))
+    return override or provider.model_for(prefer).id
+
+
+def pick_provider(
+    prefer: str = "quality", language: str | None = None
+) -> tuple[Provider, str]:
+    """The picker service: choose a provider + model from what you have keys for.
+
+    Walks the (language-aware) preference order for the chosen profile and
+    returns the first provider whose API key is present in the environment,
+    with that provider's default model for the profile and language.
+    """
+    for name in preference_order(prefer, language):
         provider = PROVIDERS[name]
         if provider.key_set:
-            return provider, provider.model_for(prefer).id
+            return provider, default_model(provider, prefer, language)
     keys = ", ".join(p.env_key for p in PROVIDERS.values())
     raise NoProviderAvailableError(
         f"no provider API key found — set one of: {keys}"

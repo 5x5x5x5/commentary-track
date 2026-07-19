@@ -38,6 +38,7 @@ class CommentaryGenerator:
         model: str = DEFAULT_MODEL,
         effort: str = "high",
         continuous: bool = False,
+        language: str | None = None,
         client=None,
         backend: Backend | None = None,
     ):
@@ -46,6 +47,7 @@ class CommentaryGenerator:
         self.movie = movie
         self.persona = persona
         self.continuous = continuous
+        self.language = language  # English name of the target language, or None
         self.backend = backend or AnthropicBackend(model, effort=effort, client=client)
         self.model = self.backend.model
         self.outline: str | None = None
@@ -88,6 +90,15 @@ class CommentaryGenerator:
                 "you where you are in the film.\n"
                 "- Vary the rhythm like a real commentary: sometimes dense, sometimes a "
                 "single line, sometimes silence. Do not fill every gap.\n"
+            )
+        if self.language and self.language.lower() != "english":
+            text += (
+                f"- Write the ENTIRE commentary in {self.language}. Use natural spoken "
+                f"{self.language} — idioms, rhythm, and register a native speaker would "
+                "use on a real commentary track, never translated-sounding English. Keep "
+                "the film's title and proper names as-is unless a well-known localized "
+                "form exists. The dialogue excerpts may be in another language; your "
+                f"commentary stays in {self.language}.\n"
             )
         if self.movie.notes:
             text += f"\nProduction notes supplied by the user (treat as canon):\n{self.movie.notes}\n"

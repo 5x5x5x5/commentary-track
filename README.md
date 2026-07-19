@@ -114,6 +114,29 @@ and each provider's default model tier. `--model` overrides the model on any
 provider — useful for `claude-fable-5`, Gemini 3.x slugs, or any of
 OpenRouter's 400+ models. Pricing/rankings snapshot: July 2026.
 
+## Languages
+
+`--language ja` (or `--language Japanese`) writes the whole commentary in that
+language — natural spoken register, not translated English — and steers
+provider/model choice toward that language's benchmark leaders:
+
+```sh
+commentary-track --title "Some Film" --srt film.srt --provider auto --language ja
+```
+
+| languages | boosted providers | why (July-2026 multilingual benchmarks) |
+|---|---|---|
+| Chinese | deepseek → anthropic → google | Native Chinese models (DeepSeek, Qwen, GLM, Kimi) match frontier at a fraction of the cost |
+| Japanese, Korean | google → anthropic → openai | Gemini Pro + Claude Opus lead the per-language indices |
+| French, German, Spanish, Italian, Portuguese, Dutch, Polish, Swedish | anthropic → openai → mistral | Claude best preserves tone/humor/literary style; Mistral is the European specialist |
+| Russian | anthropic → google → openai | Claude historically strongest on Russian arena rankings |
+| Arabic, Hindi, Bengali, Indonesian, Vietnamese, Thai, Turkish, Swahili | google → anthropic → openai | Gemini leads on lower-resource languages |
+
+For Chinese/Japanese/Korean on the open-model hosts (groq, together, deepinfra,
+openrouter), the default model is swapped to Qwen — the top open-weight CJK
+model — unless you pass `--model`. Twenty-one languages are registered; run
+with an unknown one to see the list.
+
 ## Watching with the track
 
 - **As subtitles:** open the film in VLC → Subtitle → Add Subtitle File… →
