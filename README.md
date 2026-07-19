@@ -75,8 +75,44 @@ commentary-track --title "Some Film" --srt film.srt --style narrator --audio
 | `narrator`  | wall-to-wall renarration over a muted film, à la *Wizard People, Dear Reader* |
 
 Other useful flags: `--notes trivia.md` to feed in real production notes (treated
-as canon), `--chapter-minutes`, `--model` (default `claude-opus-4-8`),
-`--effort low|medium|high|xhigh|max`.
+as canon), `--chapter-minutes`, `--effort low|medium|high|xhigh|max`.
+
+## Inference providers
+
+Eleven providers are supported through two backends: the native Anthropic SDK
+(prompt caching, adaptive thinking, structured parse) and the OpenAI-compatible
+chat API everyone else speaks. Run `commentary-track --list-providers` for the
+full registry with per-tier default models and pricing.
+
+| provider | env var | why you'd pick it |
+|---|---|---|
+| `anthropic` (default) | `ANTHROPIC_API_KEY` | Creative-writing benchmark leader (EQ-Bench, LMArena) |
+| `openai` | `OPENAI_API_KEY` | Second creative-writing tier (GPT-5.x) |
+| `google` | `GEMINI_API_KEY` | Best price/quality curve (Gemini Pro → Flash-Lite) |
+| `deepseek` | `DEEPSEEK_API_KEY` | Budget champion (~$0.14/$0.28 per Mtok) |
+| `mistral` | `MISTRAL_API_KEY` | European provider, stable `-latest` aliases |
+| `xai` | `XAI_API_KEY` | Grok's comedic voice suits `--style rifftrax` |
+| `openrouter` | `OPENROUTER_API_KEY` | One key → 400+ models, no markup |
+| `groq` | `GROQ_API_KEY` | Lowest latency (LPU hardware), open models |
+| `together` | `TOGETHER_API_KEY` | Broad open-model catalog (Kimi K2, Llama) |
+| `fireworks` | `FIREWORKS_API_KEY` | Fast open-model serving |
+| `deepinfra` | `DEEPINFRA_API_KEY` | Price leader on open models (GLM, Kimi, DeepSeek) |
+
+```sh
+# Pick explicitly
+commentary-track --title "Some Film" --srt film.srt --provider deepseek
+
+# Or let the picker service choose from the keys you have set
+commentary-track --title "Some Film" --srt film.srt --provider auto --prefer quality
+commentary-track --title "Some Film" --srt film.srt --provider auto --prefer budget
+```
+
+`--prefer quality|balanced|budget` selects both the provider preference order
+(quality follows creative-writing rankings — Claude, then GPT-5.x, then Gemini;
+budget follows output-token price — DeepSeek, Gemini Flash, open-model hosts)
+and each provider's default model tier. `--model` overrides the model on any
+provider — useful for `claude-fable-5`, Gemini 3.x slugs, or any of
+OpenRouter's 400+ models. Pricing/rankings snapshot: July 2026.
 
 ## Watching with the track
 

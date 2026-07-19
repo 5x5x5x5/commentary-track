@@ -1,17 +1,17 @@
-"""Claude-powered commentary generation.
+"""Commentary generation, provider-agnostic.
 
 Two-pass design: one call sketches the whole track (voice, themes, running
-bits) so chapters stay coherent; then one call per chapter writes timed cues
-constrained to the quiet gaps in the dialogue.
+bits) so chapters stay coherent; then one call per chapter writes timed cues.
+All model access goes through a Backend (see backends.py), so any registered
+inference provider can drive it.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass
 
-import anthropic
-from pydantic import BaseModel, Field
-
+from .backends import AnthropicBackend, Backend
+from .models import ChapterCommentary, CommentaryCue  # noqa: F401  (re-exported)
 from .personas import PERSONAS
 from .scenes import Chapter, Gap, quiet_gaps
 from .srt import Cue, format_timestamp
@@ -20,16 +20,6 @@ DEFAULT_MODEL = "claude-opus-4-8"
 
 # Comfortable commentary speaking rate, used to size cues to their gaps.
 WORDS_PER_SECOND = 2.5
-
-
-class CommentaryCue(BaseModel):
-    start_seconds: float = Field(description="When this remark begins, in seconds from film start")
-    end_seconds: float = Field(description="When this remark ends, in seconds from film start")
-    text: str = Field(description="What is said, as spoken prose. No stage directions.")
-
-
-class ChapterCommentary(BaseModel):
-    cues: list[CommentaryCue]
 
 
 @dataclass
@@ -48,16 +38,16 @@ class CommentaryGenerator:
         model: str = DEFAULT_MODEL,
         effort: str = "high",
         continuous: bool = False,
-        client: anthropic.Anthropic | None = None,
+        client=None,
+        backend: Backend | None = None,
     ):
         if persona not in PERSONAS:
             raise ValueError(f"unknown persona {persona!r}; choose from {sorted(PERSONAS)}")
         self.movie = movie
         self.persona = persona
-        self.model = model
-        self.effort = effort
         self.continuous = continuous
-        self.client = client or anthropic.Anthropic()
+        self.backend = backend or AnthropicBackend(model, effort=effort, client=client)
+        self.model = self.backend.model
         self.outline: str | None = None
 
     # -- prompts ------------------------------------------------------------
@@ -70,7 +60,7 @@ class CommentaryGenerator:
             parts.append(f"Director: {self.movie.director}")
         return "\n".join(parts)
 
-    def _system(self) -> list[dict]:
+    def _system(self) -> str:
         text = (
             "You write commentary tracks for films that never got one.\n\n"
             f"{PERSONAS[self.persona]}\n\n"
@@ -103,32 +93,22 @@ class CommentaryGenerator:
             text += f"\nProduction notes supplied by the user (treat as canon):\n{self.movie.notes}\n"
         if self.outline:
             text += f"\nTrack outline (keep the whole commentary consistent with this):\n{self.outline}\n"
-        # The system prompt is identical across chapter calls, so cache it.
-        return [{"type": "text", "text": text, "cache_control": {"type": "ephemeral"}}]
+        return text
 
     # -- generation ---------------------------------------------------------
 
     def plan_outline(self) -> str:
         """One up-front call that sketches the whole track for coherence."""
-        response = self.client.messages.create(
-            model=self.model,
+        self.outline = self.backend.text(
+            self._system(),
+            (
+                "Before recording, sketch a plan for the full commentary track: the "
+                "speaker's voice and mood, 3-5 themes to return to, any running bits "
+                "and where they should pay off, and a few anecdote seeds. Plain prose, "
+                "under 400 words. This plan is for you — the listener never sees it."
+            ),
             max_tokens=4000,
-            thinking={"type": "adaptive"},
-            output_config={"effort": self.effort},
-            system=self._system(),
-            messages=[
-                {
-                    "role": "user",
-                    "content": (
-                        "Before recording, sketch a plan for the full commentary track: the "
-                        "speaker's voice and mood, 3-5 themes to return to, any running bits "
-                        "and where they should pay off, and a few anecdote seeds. Plain prose, "
-                        "under 400 words. This plan is for you — the listener never sees it."
-                    ),
-                }
-            ],
         )
-        self.outline = next(b.text for b in response.content if b.type == "text")
         return self.outline
 
     def _windows(self, chapter: Chapter) -> list[Gap]:
@@ -141,18 +121,11 @@ class CommentaryGenerator:
         gaps = self._windows(chapter)
         if not gaps:
             return []
-        response = self.client.messages.parse(
-            model=self.model,
+        parsed = self.backend.structured(
+            self._system(),
+            self._chapter_prompt(chapter, total_chapters, gaps),
             max_tokens=16000 if self.continuous else 8000,
-            thinking={"type": "adaptive"},
-            output_config={"effort": self.effort},
-            system=self._system(),
-            messages=[
-                {"role": "user", "content": self._chapter_prompt(chapter, total_chapters, gaps)}
-            ],
-            output_format=ChapterCommentary,
         )
-        parsed = response.parsed_output
         if parsed is None:
             return []
         return self._fit_to_gaps(parsed.cues, gaps)
