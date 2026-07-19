@@ -153,3 +153,7 @@ pytest
 Layout: `srt.py` (subtitle parse/format) · `scenes.py` (chaptering + gap
 finding) · `generator.py` (Claude calls + cue fitting) · `audio.py` (TTS +
 WAV assembly) · `cli.py`.
+
+## License
+
+MIT — see `LICENSE`.
