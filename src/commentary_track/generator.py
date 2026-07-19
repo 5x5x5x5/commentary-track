@@ -47,6 +47,7 @@ class CommentaryGenerator:
         persona: str,
         model: str = DEFAULT_MODEL,
         effort: str = "high",
+        continuous: bool = False,
         client: anthropic.Anthropic | None = None,
     ):
         if persona not in PERSONAS:
@@ -55,6 +56,7 @@ class CommentaryGenerator:
         self.persona = persona
         self.model = model
         self.effort = effort
+        self.continuous = continuous
         self.client = client or anthropic.Anthropic()
         self.outline: str | None = None
 
@@ -80,11 +82,23 @@ class CommentaryGenerator:
             "invent damaging or embarrassing claims about real people.\n"
             "- Write spoken language: contractions, incomplete sentences, asides. No headers, "
             "no lists, no stage directions.\n"
-            "- React to what is on screen at that timestamp; the dialogue excerpts tell you "
-            "where you are in the film.\n"
-            "- Vary the rhythm like a real commentary: sometimes dense, sometimes a single "
-            "line, sometimes silence. Do not fill every gap.\n"
         )
+        if self.continuous:
+            text += (
+                "- The film's audio is MUTED. You are a replacement soundtrack, not a "
+                "companion: renarrate the action and paraphrase the dialogue in your own "
+                "voice, wall to wall. The subtitle excerpts are your scene map for what "
+                "happens when.\n"
+                "- Keep momentum — a beat of silence is fine for effect, but the listener "
+                "should never wonder if the track has stopped.\n"
+            )
+        else:
+            text += (
+                "- React to what is on screen at that timestamp; the dialogue excerpts tell "
+                "you where you are in the film.\n"
+                "- Vary the rhythm like a real commentary: sometimes dense, sometimes a "
+                "single line, sometimes silence. Do not fill every gap.\n"
+            )
         if self.movie.notes:
             text += f"\nProduction notes supplied by the user (treat as canon):\n{self.movie.notes}\n"
         if self.outline:
@@ -117,13 +131,19 @@ class CommentaryGenerator:
         self.outline = next(b.text for b in response.content if b.type == "text")
         return self.outline
 
+    def _windows(self, chapter: Chapter) -> list[Gap]:
+        """Where the speaker may talk: quiet gaps normally, the whole chapter in continuous mode."""
+        if self.continuous:
+            return [Gap(chapter.start, chapter.end)]
+        return quiet_gaps(chapter)
+
     def chapter_cues(self, chapter: Chapter, total_chapters: int) -> list[Cue]:
-        gaps = quiet_gaps(chapter)
+        gaps = self._windows(chapter)
         if not gaps:
             return []
         response = self.client.messages.parse(
             model=self.model,
-            max_tokens=8000,
+            max_tokens=16000 if self.continuous else 8000,
             thinking={"type": "adaptive"},
             output_config={"effort": self.effort},
             system=self._system(),
@@ -139,15 +159,26 @@ class CommentaryGenerator:
 
     def _chapter_prompt(self, chapter: Chapter, total: int, gaps: list[Gap]) -> str:
         ts = format_timestamp
+        dialogue = self._dialogue_excerpt(chapter)
+        header = (
+            f"Record chapter {chapter.index + 1} of {total}, covering {ts(chapter.start)} to "
+            f"{ts(chapter.end)}.\n\n"
+            f"Dialogue in this chapter (excerpt):\n{dialogue}\n\n"
+        )
+        if self.continuous:
+            return header + (
+                "The film's audio is muted — narrate this whole chapter wall to wall. Break "
+                "the narration into cues of one to a few sentences each, back to back in "
+                "time order, together covering the chapter with only brief breaths between "
+                f"them. Size each cue at about {WORDS_PER_SECOND} words per second. Use "
+                "seconds from film start for start_seconds/end_seconds. Land your "
+                "paraphrased dialogue near the timestamps where the real lines occur."
+            )
         gap_lines = "\n".join(
             f"- {ts(g.start)} to {ts(g.end)} ({g.duration:.0f}s, room for ~{int(g.duration * WORDS_PER_SECOND)} words)"
             for g in gaps
         )
-        dialogue = self._dialogue_excerpt(chapter)
-        return (
-            f"Record chapter {chapter.index + 1} of {total}, covering {ts(chapter.start)} to "
-            f"{ts(chapter.end)}.\n\n"
-            f"Dialogue in this chapter (excerpt):\n{dialogue}\n\n"
+        return header + (
             f"Quiet windows where you may speak (never talk over dialogue):\n{gap_lines}\n\n"
             "Write the commentary cues for this chapter. Each cue must sit entirely inside "
             "one quiet window, and its word count must fit the window at about "

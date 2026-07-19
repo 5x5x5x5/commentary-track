@@ -49,7 +49,19 @@ commentary-track --title "Some Film" --runtime 96 --style historian
 
 # Also render spoken audio
 commentary-track --title "Some Film" --srt film.srt --audio
+
+# Wizard People mode: mute the film, play only the narration
+commentary-track --title "Some Film" --srt film.srt --style narrator --audio
 ```
+
+### Two modes
+
+- **Commentary (default):** cues are constrained to the quiet gaps between
+  dialogue — play it *alongside* the film's audio, like a DVD commentary.
+- **Continuous (`--continuous`, implied by `--style narrator`):** wall-to-wall
+  renarration in the tradition of *Wizard People, Dear Reader* — mute the film
+  and play only the generated track. The subtitle file becomes a scene map the
+  narrator renarrates in their own voice.
 
 ### Personas (`--style`)
 
@@ -60,6 +72,7 @@ commentary-track --title "Some Film" --srt film.srt --audio
 | `cast`      | two cast members reunited, bantering |
 | `effects`   | the effects supervisor / DP, all technique |
 | `rifftrax`  | an affectionate riff track |
+| `narrator`  | wall-to-wall renarration over a muted film, à la *Wizard People, Dear Reader* |
 
 Other useful flags: `--notes trivia.md` to feed in real production notes (treated
 as canon), `--chapter-minutes`, `--model` (default `claude-opus-4-8`),

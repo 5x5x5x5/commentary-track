@@ -42,6 +42,12 @@ def build_parser() -> argparse.ArgumentParser:
         choices=["low", "medium", "high", "xhigh", "max"],
         help="Model effort level (default: %(default)s)",
     )
+    p.add_argument(
+        "--continuous",
+        action="store_true",
+        help="Wall-to-wall renarration over a muted film (Wizard People mode); "
+        "implied by --style narrator",
+    )
     p.add_argument("--audio", action="store_true", help="Also render a spoken WAV track (local TTS)")
     p.add_argument("--dry-run", action="store_true", help="Show chapters and quiet windows; no API calls")
     return p
@@ -68,16 +74,29 @@ def main(argv: list[str] | None = None) -> int:
         total_seconds = args.runtime * 60
         chapters = chapters_from_runtime(total_seconds, target_minutes=args.chapter_minutes)
 
-    print(f"{args.title}: {format_timestamp(total_seconds)} across {len(chapters)} chapter(s)")
+    continuous = args.continuous or args.style == "narrator"
+    if continuous and not args.continuous:
+        print("style 'narrator' implies --continuous: renarrating over a muted film")
+
+    mode = "continuous narration" if continuous else "gap-fitted commentary"
+    print(
+        f"{args.title}: {format_timestamp(total_seconds)} across {len(chapters)} chapter(s), {mode}"
+    )
 
     if args.dry_run:
         for ch in chapters:
-            gaps = quiet_gaps(ch)
-            room = sum(g.duration for g in gaps)
-            print(
-                f"  ch{ch.index + 1:02d} {format_timestamp(ch.start)}–{format_timestamp(ch.end)}"
-                f"  {len(ch.cues)} dialogue cues, {len(gaps)} quiet windows ({room:.0f}s of room)"
-            )
+            if continuous:
+                print(
+                    f"  ch{ch.index + 1:02d} {format_timestamp(ch.start)}–{format_timestamp(ch.end)}"
+                    f"  {len(ch.cues)} dialogue cues, narrating all {ch.duration:.0f}s"
+                )
+            else:
+                gaps = quiet_gaps(ch)
+                room = sum(g.duration for g in gaps)
+                print(
+                    f"  ch{ch.index + 1:02d} {format_timestamp(ch.start)}–{format_timestamp(ch.end)}"
+                    f"  {len(ch.cues)} dialogue cues, {len(gaps)} quiet windows ({room:.0f}s of room)"
+                )
         return 0
 
     if not os.environ.get("ANTHROPIC_API_KEY") and not os.environ.get("ANTHROPIC_AUTH_TOKEN"):
@@ -89,7 +108,11 @@ def main(argv: list[str] | None = None) -> int:
     notes = args.notes.read_text(encoding="utf-8") if args.notes else None
     movie = MovieInfo(title=args.title, director=args.director, year=args.year, notes=notes)
     gen = CommentaryGenerator(
-        movie, persona=args.style, model=args.model, effort=args.effort
+        movie,
+        persona=args.style,
+        model=args.model,
+        effort=args.effort,
+        continuous=continuous,
     )
 
     print("planning the track...")
@@ -123,6 +146,7 @@ def main(argv: list[str] | None = None) -> int:
             {
                 "title": args.title,
                 "style": args.style,
+                "continuous": continuous,
                 "model": args.model,
                 "outline": gen.outline,
                 "chapters": per_chapter,
