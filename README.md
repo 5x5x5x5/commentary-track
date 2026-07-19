@@ -36,13 +36,11 @@ export ANTHROPIC_API_KEY=sk-ant-...
 
 ```sh
 # Preview chapters and quiet windows without spending tokens
-commentary-track --title "Moon Over Gorganzola" \
-  --srt examples/moon_over_gorganzola.srt --dry-run
+# (examples/sample.srt is a synthetic test file, not from a real film)
+commentary-track --title "My Film" --srt examples/sample.srt --dry-run
 
 # Generate the track
-commentary-track --title "Moon Over Gorganzola" \
-  --srt examples/moon_over_gorganzola.srt \
-  --director "R. Fontina" --year 1987 --style director
+commentary-track --title "My Film" --srt examples/sample.srt --style director
 
 # No subtitle file? Give a runtime instead (less precise timing)
 commentary-track --title "Some Film" --runtime 96 --style historian
