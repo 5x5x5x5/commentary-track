@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import argparse
-import json
 import os
 import sys
 from pathlib import Path
@@ -11,17 +10,22 @@ from pathlib import Path
 from . import __version__
 from .backends import backend_for
 from .generator import CommentaryGenerator, MovieInfo
+from .models import Usage
 from .personas import DEFAULT_PERSONA, PERSONAS
 from .providers import (
     PROVIDERS,
     TIERS,
     NoProviderAvailableError,
+    Provider,
     default_model,
+    estimate_cost,
     normalize_language,
     pick_provider,
+    preference_order,
 )
 from .scenes import chapters_from_runtime, quiet_gaps, split_chapters
-from .srt import Cue, format_srt, format_timestamp, format_vtt, parse_srt
+from .srt import format_srt, format_timestamp, format_vtt, parse_srt
+from .state import Checkpoint, input_fingerprint
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -87,7 +91,24 @@ def build_parser() -> argparse.ArgumentParser:
         "implied by --style narrator",
     )
     p.add_argument("--audio", action="store_true", help="Also render a spoken WAV track (local TTS)")
-    p.add_argument("--dry-run", action="store_true", help="Show chapters and quiet windows; no API calls")
+    p.add_argument(
+        "--resume",
+        action="store_true",
+        help="Resume an interrupted run from <outdir>/commentary.json, skipping completed chapters",
+    )
+    p.add_argument(
+        "--chapter",
+        action="append",
+        type=int,
+        metavar="N",
+        help="Regenerate only chapter N (1-based; repeatable) inside an existing <outdir>/commentary.json",
+    )
+    p.add_argument(
+        "--force",
+        action="store_true",
+        help="Allow --resume / --chapter even if inputs differ from the saved checkpoint",
+    )
+    p.add_argument("--dry-run", action="store_true", help="Show chapters, quiet windows, and cost estimate; no API calls")
     return p
 
 
@@ -107,6 +128,37 @@ def _list_providers() -> None:
             key = ""
         print(f"{'':<12} {'':<8} {prov.notes}")
     print("\nPricing as published July 2026; slugs are defaults — override with --model.")
+
+
+def _format_usage(usage: Usage, provider: Provider, model: str, *, estimated: bool = False) -> str:
+    tilde = "~" if estimated else ""
+    in_part = f"{tilde}{usage.input_tokens:,} in"
+    if usage.cached_tokens:
+        in_part += f" ({tilde}{usage.cached_tokens:,} cached)"
+    out_part = f"{tilde}{usage.output_tokens:,} out"
+    cost = estimate_cost(usage, provider, model)
+    cost_part = f"~${cost:.2f} est." if cost is not None else "pricing unavailable"
+    return f"{in_part} / {out_part} ({cost_part})"
+
+
+def _resolve_provider_for_dry_run(
+    args: argparse.Namespace, lang_code: str | None
+) -> tuple[Provider, str, str | None]:
+    note = None
+    if args.provider == "auto":
+        try:
+            provider, model = pick_provider(args.prefer, language=lang_code)
+        except NoProviderAvailableError:
+            top = preference_order(args.prefer, lang_code)[0]
+            provider = PROVIDERS[top]
+            model = default_model(provider, args.prefer, lang_code)
+            note = "no API key set; showing top preference"
+    else:
+        provider = PROVIDERS[args.provider]
+        model = default_model(provider, args.prefer, lang_code)
+    if args.model:
+        model = args.model
+    return provider, model, note
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -136,7 +188,8 @@ def main(argv: list[str] | None = None) -> int:
         return 2
 
     if args.srt:
-        dialogue = parse_srt(args.srt.read_text(encoding="utf-8", errors="replace"))
+        srt_text = args.srt.read_text(encoding="utf-8", errors="replace")
+        dialogue = parse_srt(srt_text)
         if not dialogue:
             print(f"error: no cues parsed from {args.srt}", file=sys.stderr)
             return 2
@@ -145,9 +198,11 @@ def main(argv: list[str] | None = None) -> int:
         if args.runtime and args.runtime * 60 > total_seconds:
             total_seconds = args.runtime * 60
             chapters[-1].end = total_seconds
+        source_key = f"srt:{srt_text}|runtime:{args.runtime or ''}"
     else:
         total_seconds = args.runtime * 60
         chapters = chapters_from_runtime(total_seconds, target_minutes=args.chapter_minutes)
+        source_key = f"runtime:{args.runtime}"
 
     lang_code = lang_name = None
     if args.language:
@@ -155,6 +210,15 @@ def main(argv: list[str] | None = None) -> int:
             lang_code, lang_name = normalize_language(args.language)
         except ValueError as e:
             print(f"error: {e}", file=sys.stderr)
+            return 2
+
+    if args.chapter:
+        invalid = [n for n in args.chapter if n < 1 or n > len(chapters)]
+        if invalid:
+            print(
+                f"error: --chapter out of range (1..{len(chapters)}): {invalid}",
+                file=sys.stderr,
+            )
             return 2
 
     continuous = args.continuous or args.style == "narrator"
@@ -165,6 +229,9 @@ def main(argv: list[str] | None = None) -> int:
     print(
         f"{args.title}: {format_timestamp(total_seconds)} across {len(chapters)} chapter(s), {mode}"
     )
+
+    notes = args.notes.read_text(encoding="utf-8") if args.notes else None
+    movie = MovieInfo(title=args.title, director=args.director, year=args.year, notes=notes)
 
     if args.dry_run:
         for ch in chapters:
@@ -180,63 +247,154 @@ def main(argv: list[str] | None = None) -> int:
                     f"  ch{ch.index + 1:02d} {format_timestamp(ch.start)}–{format_timestamp(ch.end)}"
                     f"  {len(ch.cues)} dialogue cues, {len(gaps)} quiet windows ({room:.0f}s of room)"
                 )
+        provider, model, note = _resolve_provider_for_dry_run(args, lang_code)
+        est_gen = CommentaryGenerator(
+            movie, persona=args.style, model=model, continuous=continuous, language=lang_name
+        )
+        est = est_gen.estimate_usage(chapters, caches_system=provider.kind == "anthropic")
+        suffix = f" ({note})" if note else ""
+        print(f"provider: {provider.name}, model: {model}{suffix}")
+        print(f"estimated usage: {_format_usage(est, provider, model, estimated=True)}")
         return 0
 
     if lang_code and lang_code != "en":
         print(f"language: {lang_name}")
 
-    try:
-        if args.provider == "auto":
-            provider, model = pick_provider(args.prefer, language=lang_code)
-            if args.model:
-                model = args.model
-            profile = args.prefer + (f", {lang_name}-aware" if lang_code and lang_code != "en" else "")
-            print(f"auto-picked provider {provider.name!r} ({profile})")
-        else:
-            provider = PROVIDERS[args.provider]
-            model = args.model or default_model(provider, args.prefer, lang_code)
-            if provider.name == "anthropic" and not (
-                os.environ.get("ANTHROPIC_API_KEY") or os.environ.get("ANTHROPIC_AUTH_TOKEN")
-            ):
-                print(
-                    "warning: ANTHROPIC_API_KEY is not set; relying on other SDK credentials",
-                    file=sys.stderr,
-                )
-        backend = backend_for(provider, model, args.effort)
-    except (NoProviderAvailableError, RuntimeError) as e:
-        print(f"error: {e}", file=sys.stderr)
-        return 2
-    print(f"provider: {provider.name}, model: {model}")
+    fingerprint = input_fingerprint(
+        source=source_key,
+        chapter_minutes=args.chapter_minutes,
+        continuous=continuous,
+        style=args.style,
+        language=lang_name,
+        notes=notes,
+    )
+    ckpt_path = args.outdir / "commentary.json"
+    using_existing = bool(args.resume or args.chapter)
+    ckpt: Checkpoint | None = None
+    if using_existing:
+        if not ckpt_path.exists():
+            print(f"error: checkpoint not found: {ckpt_path}", file=sys.stderr)
+            return 2
+        ckpt = Checkpoint.load(ckpt_path)
+        if ckpt.fingerprint and ckpt.fingerprint != fingerprint and not args.force:
+            print(
+                "error: inputs differ from saved checkpoint (pass --force to override)",
+                file=sys.stderr,
+            )
+            return 2
 
-    notes = args.notes.read_text(encoding="utf-8") if args.notes else None
-    movie = MovieInfo(title=args.title, director=args.director, year=args.year, notes=notes)
+    if args.chapter:
+        target_chapters = set(args.chapter)
+    elif ckpt is not None:
+        target_chapters = {
+            ch.index + 1
+            for ch in chapters
+            if (entry := ckpt.chapter_entry(ch.index + 1)) is None or entry.get("status") != "ok"
+        }
+    else:
+        target_chapters = {ch.index + 1 for ch in chapters}
+
+    needs_llm = ckpt is None or ckpt.outline is None or bool(target_chapters)
+
+    backend = None
+    if needs_llm:
+        try:
+            if args.provider == "auto":
+                provider, model = pick_provider(args.prefer, language=lang_code)
+                if args.model:
+                    model = args.model
+                profile = args.prefer + (f", {lang_name}-aware" if lang_code and lang_code != "en" else "")
+                print(f"auto-picked provider {provider.name!r} ({profile})")
+            else:
+                provider = PROVIDERS[args.provider]
+                model = args.model or default_model(provider, args.prefer, lang_code)
+                if provider.name == "anthropic" and not (
+                    os.environ.get("ANTHROPIC_API_KEY") or os.environ.get("ANTHROPIC_AUTH_TOKEN")
+                ):
+                    print(
+                        "warning: ANTHROPIC_API_KEY is not set; relying on other SDK credentials",
+                        file=sys.stderr,
+                    )
+            backend = backend_for(provider, model, args.effort)
+        except (NoProviderAvailableError, RuntimeError) as e:
+            print(f"error: {e}", file=sys.stderr)
+            return 2
+        print(f"provider: {provider.name}, model: {model}")
+    else:
+        assert ckpt is not None
+        provider = PROVIDERS.get(ckpt.provider) or PROVIDERS[
+            args.provider if args.provider != "auto" else "anthropic"
+        ]
+        model = ckpt.model or args.model or default_model(provider, args.prefer, lang_code)
+        print(f"resuming completed track from {ckpt_path} (no LLM calls needed)")
+
+    if ckpt is None:
+        ckpt = Checkpoint.fresh(
+            chapters=chapters,
+            title=args.title,
+            style=args.style,
+            continuous=continuous,
+            language=lang_name or "English",
+            provider=provider.name,
+            model=model,
+            total_seconds=total_seconds,
+            fingerprint=fingerprint,
+        )
+    else:
+        ckpt.provider = provider.name
+        ckpt.model = model
+        ckpt.total_seconds = total_seconds
+        if not ckpt.fingerprint or args.force:
+            ckpt.fingerprint = fingerprint
+
     gen = CommentaryGenerator(
         movie,
         persona=args.style,
+        model=model,
         continuous=continuous,
         language=lang_name,
         backend=backend,
     )
 
-    print("planning the track...")
-    gen.plan_outline()
+    if ckpt.outline is None:
+        print("planning the track...")
+        ckpt.outline = gen.plan_outline()
+        ckpt.outline_usage = gen.backend.last_usage
+        ckpt.save(ckpt_path)
+    else:
+        gen.outline = ckpt.outline
 
-    all_cues: list[Cue] = []
-    per_chapter: list[dict] = []
     for ch in chapters:
-        print(f"recording chapter {ch.index + 1}/{len(chapters)}...", flush=True)
-        cues = gen.chapter_cues(ch, total_chapters=len(chapters))
-        all_cues.extend(cues)
-        per_chapter.append(
-            {
-                "chapter": ch.index + 1,
-                "start": ch.start,
-                "end": ch.end,
-                "cues": [{"start": c.start, "end": c.end, "text": c.text} for c in cues],
-            }
-        )
+        ch_num = ch.index + 1
+        if ch_num not in target_chapters:
+            entry = ckpt.chapter_entry(ch_num) or {}
+            print(f"skipping chapter {ch_num}/{len(chapters)} (cached, {len(entry.get('cues', []))} cues)")
+            continue
+        print(f"recording chapter {ch_num}/{len(chapters)}...", flush=True)
+        try:
+            cues = gen.chapter_cues(ch, total_chapters=len(chapters))
+        except Exception as e:
+            ckpt.set_chapter(ch, status="failed", cues=[], error=str(e))
+            ckpt.save(ckpt_path)
+            print(
+                f"error: chapter {ch_num} failed ({e}); saved checkpoint to {ckpt_path} — retry with --resume",
+                file=sys.stderr,
+            )
+            return 1
+        if gen.last_chapter_failed:
+            ckpt.set_chapter(
+                ch,
+                status="failed",
+                cues=[],
+                usage=gen.backend.last_usage,
+                error="unparseable model output",
+            )
+        else:
+            ckpt.set_chapter(ch, status="ok", cues=cues, usage=gen.backend.last_usage)
+        ckpt.save(ckpt_path)
         print(f"  {len(cues)} cues")
 
+    all_cues = ckpt.all_cues()
     if not all_cues:
         print("error: the model produced no usable cues", file=sys.stderr)
         return 1
@@ -244,25 +402,22 @@ def main(argv: list[str] | None = None) -> int:
     args.outdir.mkdir(parents=True, exist_ok=True)
     (args.outdir / "commentary.srt").write_text(format_srt(all_cues), encoding="utf-8")
     (args.outdir / "commentary.vtt").write_text(format_vtt(all_cues), encoding="utf-8")
-    (args.outdir / "commentary.json").write_text(
-        json.dumps(
-            {
-                "title": args.title,
-                "style": args.style,
-                "continuous": continuous,
-                "language": lang_name or "English",
-                "provider": provider.name,
-                "model": model,
-                "outline": gen.outline,
-                "chapters": per_chapter,
-            },
-            indent=2,
-        ),
-        encoding="utf-8",
+    ckpt.save(ckpt_path)
+    (args.outdir / "script.md").write_text(
+        _script_markdown(args, gen, ckpt.chapters), encoding="utf-8"
     )
-    (args.outdir / "script.md").write_text(_script_markdown(args, gen, per_chapter), encoding="utf-8")
 
     print(f"wrote {len(all_cues)} cues to {args.outdir}/")
+    total_usage = ckpt.total_usage()
+    if total_usage.input_tokens or total_usage.output_tokens:
+        print(f"usage: {_format_usage(total_usage, provider, model)}")
+
+    failed = [c["chapter"] for c in ckpt.chapters if c.get("status") == "failed"]
+    if failed:
+        print(
+            f"note: chapter(s) {failed} failed — re-run with --resume to retry them",
+            file=sys.stderr,
+        )
 
     if args.audio:
         from .audio import TTSUnavailableError, render_track

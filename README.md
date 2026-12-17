@@ -76,7 +76,10 @@ commentary-track --title "Some Film" --srt film.srt --style narrator --audio
 | `narrator`  | wall-to-wall renarration over a muted film, à la *Wizard People, Dear Reader* |
 
 Other useful flags: `--notes trivia.md` to feed in real production notes (treated
-as canon), `--chapter-minutes`, `--effort low|medium|high|xhigh|max`.
+as canon), `--chapter-minutes`, `--effort low|medium|high|xhigh|max`, `--resume`
+to continue an interrupted run from `commentary.json`, and `--chapter N` to
+regenerate a single chapter in place. `--dry-run` also prints an estimated token
+count and approximate USD cost before you spend anything.
 
 ## Inference providers
 
@@ -155,8 +158,8 @@ uv run pytest
 
 Layout: `srt.py` (subtitle parse/format) · `scenes.py` (chaptering + gap
 finding) · `providers.py` + `backends.py` (provider registry + LLM backends) ·
-`generator.py` (prompting + cue fitting) · `audio.py` (TTS + WAV assembly) ·
-`cli.py`.
+`state.py` (atomic checkpoints + resume) · `generator.py` (prompting + cue
+fitting) · `audio.py` (TTS + WAV assembly) · `cli.py`.
 
 ## License
 

@@ -13,7 +13,7 @@ import sys
 from dataclasses import dataclass
 
 from .backends import AnthropicBackend, Backend
-from .models import ChapterCommentary, CommentaryCue  # noqa: F401  (re-exported)
+from .models import ChapterCommentary, CommentaryCue, Usage  # noqa: F401  (re-exported)
 from .personas import PERSONAS
 from .scenes import Chapter, Gap, quiet_gaps
 from .srt import Cue, format_timestamp
@@ -63,6 +63,7 @@ class CommentaryGenerator:
         self.backend = backend or AnthropicBackend(model, effort=effort, client=client)
         self.model = self.backend.model
         self.outline: str | None = None
+        self.last_chapter_failed: bool = False
 
     # -- prompts ------------------------------------------------------------
 
@@ -141,6 +142,7 @@ class CommentaryGenerator:
         return quiet_gaps(chapter)
 
     def chapter_cues(self, chapter: Chapter, total_chapters: int) -> list[Cue]:
+        self.last_chapter_failed = False
         gaps = self._windows(chapter)
         if not gaps:
             return []
@@ -150,12 +152,43 @@ class CommentaryGenerator:
             max_tokens=16000 if self.continuous else 8000,
         )
         if parsed is None:
+            self.last_chapter_failed = True
             print(
                 f"warning: chapter {chapter.index + 1} returned unparseable output; skipping",
                 file=sys.stderr,
             )
             return []
         return self._fit_to_gaps(parsed.cues, gaps)
+
+    def estimate_usage(self, chapters: list[Chapter], *, caches_system: bool = False) -> Usage:
+        """Heuristic token estimate for --dry-run (zero API calls)."""
+        chars_per_tok = 2.0 if self._is_char_paced() else 4.0
+        sys_tokens = len(self._system()) / chars_per_tok
+        outline_out = 350.0
+        total_in = sys_tokens + 75.0
+        total_out = outline_out
+        total_cached = 0.0
+
+        shared_sys = sys_tokens + (0.0 if self.outline else outline_out)
+        fill = 0.90 if self.continuous else 0.55
+        active_chapters = 0
+        for ch in chapters:
+            gaps = self._windows(ch)
+            if not gaps:
+                continue
+            prompt = self._chapter_prompt(ch, len(chapters), gaps)
+            total_in += shared_sys + len(prompt) / chars_per_tok
+            if caches_system and active_chapters > 0:
+                total_cached += shared_sys
+            room = sum(g.duration for g in gaps)
+            total_out += room * fill * 3.5
+            active_chapters += 1
+
+        return Usage(
+            input_tokens=round(total_in),
+            output_tokens=round(total_out),
+            cached_tokens=round(total_cached),
+        )
 
     def _is_char_paced(self) -> bool:
         return bool(self.language and self.language.lower() in _CHAR_PACED_LANGUAGES)

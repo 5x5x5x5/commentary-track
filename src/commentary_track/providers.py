@@ -15,6 +15,8 @@ from __future__ import annotations
 import os
 from dataclasses import dataclass
 
+from .models import Usage
+
 TIERS = ("quality", "balanced", "budget")
 
 
@@ -239,6 +241,29 @@ def default_model(provider: Provider, prefer: str, language: str | None = None) 
     """The model to use on a provider for a tier, honoring language overrides."""
     override = LANGUAGE_MODEL_OVERRIDES.get((language or "", provider.name))
     return override or provider.model_for(prefer).id
+
+
+def model_pricing(provider: Provider, model_id: str) -> tuple[float, float] | None:
+    """Return (price_in, price_out) per Mtok if the model is in the registry."""
+    for choice in provider.models.values():
+        if choice.id == model_id and choice.price_in is not None and choice.price_out is not None:
+            return choice.price_in, choice.price_out
+    return None
+
+
+def estimate_cost(usage: Usage, provider: Provider, model_id: str) -> float | None:
+    """Estimate USD cost for a Usage count on a provider/model, or None if unknown."""
+    pricing = model_pricing(provider, model_id)
+    if pricing is None:
+        return None
+    price_in, price_out = pricing
+    uncached_in = max(0, usage.input_tokens - usage.cached_tokens)
+    cache_mult = 0.1 if provider.kind == "anthropic" else 0.5
+    return (
+        uncached_in * price_in
+        + usage.cached_tokens * price_in * cache_mult
+        + usage.output_tokens * price_out
+    ) / 1_000_000
 
 
 def pick_provider(

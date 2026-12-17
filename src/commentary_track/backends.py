@@ -15,12 +15,13 @@ from abc import ABC, abstractmethod
 
 from pydantic import ValidationError
 
-from .models import ChapterCommentary
+from .models import ChapterCommentary, Usage
 from .providers import Provider
 
 
 class Backend(ABC):
     model: str
+    last_usage: Usage
 
     @abstractmethod
     def text(self, system: str, user: str, max_tokens: int) -> str:
@@ -29,6 +30,33 @@ class Backend(ABC):
     @abstractmethod
     def structured(self, system: str, user: str, max_tokens: int) -> ChapterCommentary | None:
         """Chapter cues as validated structured output; None if unparseable."""
+
+
+def _anthropic_usage(response) -> Usage:
+    u = getattr(response, "usage", None)
+    if u is None:
+        return Usage()
+    uncached = getattr(u, "input_tokens", 0) or 0
+    cache_read = getattr(u, "cache_read_input_tokens", 0) or 0
+    cache_create = getattr(u, "cache_creation_input_tokens", 0) or 0
+    return Usage(
+        input_tokens=uncached + cache_read + cache_create,
+        output_tokens=getattr(u, "output_tokens", 0) or 0,
+        cached_tokens=cache_read,
+    )
+
+
+def _openai_usage(response) -> Usage:
+    u = getattr(response, "usage", None)
+    if u is None:
+        return Usage()
+    details = getattr(u, "prompt_tokens_details", None)
+    cached = getattr(details, "cached_tokens", 0) or 0 if details is not None else 0
+    return Usage(
+        input_tokens=getattr(u, "prompt_tokens", 0) or 0,
+        output_tokens=getattr(u, "completion_tokens", 0) or 0,
+        cached_tokens=cached,
+    )
 
 
 def _is_bad_request(err: Exception) -> bool:
@@ -45,6 +73,7 @@ class AnthropicBackend(Backend):
         self.effort = effort
         self._client = client
         self._use_thinking = True
+        self.last_usage = Usage()
 
     @property
     def client(self):
@@ -80,6 +109,7 @@ class AnthropicBackend(Backend):
             system=self._system(system),
             messages=[{"role": "user", "content": user}],
         )
+        self.last_usage = _anthropic_usage(response)
         return next(b.text for b in response.content if b.type == "text")
 
     def structured(self, system: str, user: str, max_tokens: int) -> ChapterCommentary | None:
@@ -91,6 +121,7 @@ class AnthropicBackend(Backend):
             messages=[{"role": "user", "content": user}],
             output_format=ChapterCommentary,
         )
+        self.last_usage = _anthropic_usage(response)
         return response.parsed_output
 
 
@@ -117,6 +148,7 @@ class OpenAICompatBackend(Backend):
         self.model = model
         self.effort = effort
         self._use_reasoning = provider.name == "openai"
+        self.last_usage = Usage()
         if client is not None:
             self.client = client
         else:
@@ -154,6 +186,7 @@ class OpenAICompatBackend(Backend):
             [{"role": "system", "content": system}, {"role": "user", "content": user}],
             max_tokens,
         )
+        self.last_usage = _openai_usage(response)
         return response.choices[0].message.content or ""
 
     def structured(self, system: str, user: str, max_tokens: int) -> ChapterCommentary | None:
@@ -170,6 +203,7 @@ class OpenAICompatBackend(Backend):
             if not _is_bad_request(err):
                 raise
             response = self._create(messages, max_tokens)
+        self.last_usage = _openai_usage(response)
         return extract_chapter_json(response.choices[0].message.content or "")
 
 
