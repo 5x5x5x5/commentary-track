@@ -27,8 +27,11 @@ labeled accordingly.
 ## Install
 
 ```sh
-pip install -e .            # core
-pip install -e '.[audio]'   # + pyttsx3 for --audio (or install espeak-ng)
+uv sync                    # core + dev tools
+uv sync --extra audio      # + pyttsx3 for --audio (or install system espeak-ng)
+# Or install globally as a CLI tool:
+uv tool install .
+
 export ANTHROPIC_API_KEY=sk-ant-...
 ```
 
@@ -146,8 +149,8 @@ with an unknown one to see the list.
 ## Development
 
 ```sh
-pip install -e '.[dev]'
-pytest
+uv sync
+uv run pytest
 ```
 
 Layout: `srt.py` (subtitle parse/format) · `scenes.py` (chaptering + gap

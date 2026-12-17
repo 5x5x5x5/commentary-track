@@ -90,7 +90,7 @@ def _make_synthesizer(language: str | None = None) -> Callable[[str, Path], None
         return _synth_say
 
     raise TTSUnavailableError(
-        "No TTS engine found. Install pyttsx3 (`pip install 'commentary-track[audio]'`) "
+        "No TTS engine found. Install pyttsx3 (`uv sync --extra audio`) "
         "or espeak-ng, or run on macOS."
     )
 
