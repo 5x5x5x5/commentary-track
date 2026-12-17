@@ -83,3 +83,63 @@ def test_extract_json_with_prose_wrapper():
 def test_extract_garbage_returns_none():
     assert extract_chapter_json("no json here") is None
     assert extract_chapter_json('{"cues": "not a list"}') is None
+
+
+class _FakeAPIError(Exception):
+    def __init__(self, status_code: int):
+        super().__init__(f"status {status_code}")
+        self.status_code = status_code
+
+
+def test_openai_backend_only_falls_back_on_bad_request():
+    from types import SimpleNamespace
+    from commentary_track.backends import OpenAICompatBackend
+
+    calls: list[dict] = []
+
+    def create(**kwargs):
+        calls.append(kwargs)
+        if "response_format" in kwargs:
+            raise _FakeAPIError(400)
+        return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=VALID))])
+
+    fake_client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=create)))
+    backend = OpenAICompatBackend(PROVIDERS["deepseek"], "deepseek-chat", client=fake_client)
+    parsed = backend.structured("sys", "usr", 1000)
+    assert parsed is not None and len(parsed.cues) == 1
+    assert len(calls) == 2
+
+    # Auth / rate-limit errors must NOT trigger a duplicate fallback request.
+    calls.clear()
+
+    def auth_fail(**kwargs):
+        calls.append(kwargs)
+        raise _FakeAPIError(401)
+
+    fake_client.chat.completions.create = auth_fail
+    with pytest.raises(_FakeAPIError):
+        backend.structured("sys", "usr", 1000)
+    assert len(calls) == 1
+
+
+def test_anthropic_backend_falls_back_without_thinking_on_400():
+    from types import SimpleNamespace
+    from commentary_track.backends import AnthropicBackend
+
+    calls: list[dict] = []
+
+    def create(**kwargs):
+        calls.append(kwargs)
+        if "thinking" in kwargs:
+            raise _FakeAPIError(400)
+        return SimpleNamespace(content=[SimpleNamespace(type="text", text="ok")])
+
+    fake_client = SimpleNamespace(messages=SimpleNamespace(create=create))
+    backend = AnthropicBackend("claude-haiku-4-5", client=fake_client)
+    assert backend.text("sys", "usr", 500) == "ok"
+    assert backend.text("sys", "usr", 500) == "ok"
+    # 1st call fails with thinking, retries without; 2nd call goes straight without thinking.
+    assert len(calls) == 3
+    assert "thinking" in calls[0]
+    assert "thinking" not in calls[1]
+    assert "thinking" not in calls[2]

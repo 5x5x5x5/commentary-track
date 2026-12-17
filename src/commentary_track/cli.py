@@ -119,11 +119,20 @@ def main(argv: list[str] | None = None) -> int:
     if not args.title:
         print("error: --title is required", file=sys.stderr)
         return 2
-    if not args.srt and not args.runtime:
+    if not args.srt and args.runtime is None:
         print("error: provide --srt (preferred) or --runtime", file=sys.stderr)
+        return 2
+    if args.runtime is not None and args.runtime <= 0:
+        print("error: --runtime must be positive", file=sys.stderr)
+        return 2
+    if args.chapter_minutes <= 0:
+        print("error: --chapter-minutes must be positive", file=sys.stderr)
         return 2
     if args.srt and not args.srt.exists():
         print(f"error: subtitle file not found: {args.srt}", file=sys.stderr)
+        return 2
+    if args.notes and not args.notes.exists():
+        print(f"error: notes file not found: {args.notes}", file=sys.stderr)
         return 2
 
     if args.srt:
@@ -132,7 +141,10 @@ def main(argv: list[str] | None = None) -> int:
             print(f"error: no cues parsed from {args.srt}", file=sys.stderr)
             return 2
         chapters = split_chapters(dialogue, target_minutes=args.chapter_minutes)
-        total_seconds = dialogue[-1].end
+        total_seconds = chapters[-1].end
+        if args.runtime and args.runtime * 60 > total_seconds:
+            total_seconds = args.runtime * 60
+            chapters[-1].end = total_seconds
     else:
         total_seconds = args.runtime * 60
         chapters = chapters_from_runtime(total_seconds, target_minutes=args.chapter_minutes)
@@ -258,7 +270,7 @@ def main(argv: list[str] | None = None) -> int:
         wav = args.outdir / "commentary.wav"
         print("rendering audio (local TTS)...")
         try:
-            render_track(all_cues, wav, total_seconds)
+            render_track(all_cues, wav, total_seconds, language=lang_code)
             print(f"wrote {wav}")
         except TTSUnavailableError as e:
             print(f"audio skipped: {e}", file=sys.stderr)

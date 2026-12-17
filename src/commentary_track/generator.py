@@ -8,6 +8,8 @@ inference provider can drive it.
 
 from __future__ import annotations
 
+import re
+import sys
 from dataclasses import dataclass
 
 from .backends import AnthropicBackend, Backend
@@ -20,6 +22,16 @@ DEFAULT_MODEL = "claude-opus-4-8"
 
 # Comfortable commentary speaking rate, used to size cues to their gaps.
 WORDS_PER_SECOND = 2.5
+CHARS_PER_SECOND = 4.5  # for non-space-delimited scripts (CJK, Thai)
+_CHAR_PACED_LANGUAGES = {"chinese", "japanese", "thai"}
+_NO_SPACE_CHAR_RE = re.compile(r"[\u3040-\u30ff\u3400-\u9fff\uf900-\ufaff\u0e00-\u0e7f]")
+
+
+def estimate_speech_seconds(text: str) -> float:
+    """Estimate spoken duration in seconds for space- and non-space-delimited text."""
+    cjk_chars = len(_NO_SPACE_CHAR_RE.findall(text))
+    words = len(_NO_SPACE_CHAR_RE.sub(" ", text).split())
+    return words / WORDS_PER_SECOND + cjk_chars / CHARS_PER_SECOND
 
 
 @dataclass
@@ -138,8 +150,15 @@ class CommentaryGenerator:
             max_tokens=16000 if self.continuous else 8000,
         )
         if parsed is None:
+            print(
+                f"warning: chapter {chapter.index + 1} returned unparseable output; skipping",
+                file=sys.stderr,
+            )
             return []
         return self._fit_to_gaps(parsed.cues, gaps)
+
+    def _is_char_paced(self) -> bool:
+        return bool(self.language and self.language.lower() in _CHAR_PACED_LANGUAGES)
 
     def _chapter_prompt(self, chapter: Chapter, total: int, gaps: list[Gap]) -> str:
         ts = format_timestamp
@@ -149,26 +168,30 @@ class CommentaryGenerator:
             f"{ts(chapter.end)}.\n\n"
             f"Dialogue in this chapter (excerpt):\n{dialogue}\n\n"
         )
+        rate, unit = (
+            (CHARS_PER_SECOND, "characters")
+            if self._is_char_paced()
+            else (WORDS_PER_SECOND, "words")
+        )
         if self.continuous:
             return header + (
                 "The film's audio is muted — narrate this whole chapter wall to wall. Break "
                 "the narration into cues of one to a few sentences each, back to back in "
                 "time order, together covering the chapter with only brief breaths between "
-                f"them. Size each cue at about {WORDS_PER_SECOND} words per second. Use "
+                f"them. Size each cue at about {rate} {unit} per second. Use "
                 "seconds from film start for start_seconds/end_seconds. Land your "
                 "paraphrased dialogue near the timestamps where the real lines occur."
             )
         gap_lines = "\n".join(
-            f"- {ts(g.start)} to {ts(g.end)} ({g.duration:.0f}s, room for ~{int(g.duration * WORDS_PER_SECOND)} words)"
+            f"- {ts(g.start)} to {ts(g.end)} ({g.duration:.0f}s, room for ~{int(g.duration * rate)} {unit})"
             for g in gaps
         )
         return header + (
             f"Quiet windows where you may speak (never talk over dialogue):\n{gap_lines}\n\n"
             "Write the commentary cues for this chapter. Each cue must sit entirely inside "
-            "one quiet window, and its word count must fit the window at about "
-            f"{WORDS_PER_SECOND} words per second. Use seconds from film start for "
-            "start_seconds/end_seconds. Leave some windows empty — silence is part of the "
-            "track."
+            f"one quiet window, and its length must fit the window at about {rate} {unit} "
+            "per second. Use seconds from film start for start_seconds/end_seconds. Leave "
+            "some windows empty — silence is part of the track."
         )
 
     def _dialogue_excerpt(self, chapter: Chapter, max_lines: int = 90) -> str:
@@ -196,13 +219,15 @@ class CommentaryGenerator:
             if gap is None:
                 continue
             start = max(item.start_seconds, gap.start)
-            min_needed = len(text.split()) / (WORDS_PER_SECOND * 1.4)  # fast-read floor
+            if fitted and start < fitted[-1].end:
+                start = fitted[-1].end + 0.25
+            if start >= gap.end:
+                continue
+            min_needed = estimate_speech_seconds(text) / 1.15  # ~172 wpm fast-read floor
+            if start + min_needed > gap.end:
+                continue
             end = min(max(item.end_seconds, start + min_needed), gap.end)
             if end - start < 1.0:
                 continue
-            if fitted and start < fitted[-1].end:
-                if fitted[-1].end + 1.0 >= end:
-                    continue
-                start = fitted[-1].end + 0.25
             fitted.append(Cue(round(start, 3), round(end, 3), text))
         return fitted

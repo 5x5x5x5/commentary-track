@@ -1,5 +1,10 @@
-from commentary_track.generator import CommentaryCue, CommentaryGenerator
-from commentary_track.scenes import Gap
+from commentary_track.generator import (
+    CommentaryCue,
+    CommentaryGenerator,
+    MovieInfo,
+    estimate_speech_seconds,
+)
+from commentary_track.scenes import Chapter, Gap
 
 
 def fit(raw, gaps):
@@ -38,6 +43,33 @@ def test_overlapping_cues_resolved():
     cues = fit(raw, [Gap(0, 20)])
     assert len(cues) == 2
     assert cues[1].start >= cues[0].end
+
+
+def test_overlapping_cue_squeezed_below_one_second_dropped():
+    raw = [
+        CommentaryCue(start_seconds=0, end_seconds=10, text="first"),
+        CommentaryCue(start_seconds=5, end_seconds=11.1, text="tiny"),
+    ]
+    cues = fit(raw, [Gap(0, 20)])
+    assert len(cues) == 1
+
+
+def test_overlong_cue_for_gap_dropped():
+    speech = " ".join(["word"] * 40)  # ~16s of speech in a 5s gap
+    assert fit([CommentaryCue(start_seconds=0, end_seconds=5, text=speech)], [Gap(0, 5)]) == []
+
+
+def test_cjk_speech_duration_and_prompt_pacing():
+    # 45 Japanese chars (~10s of speech) should not fit in a 4s gap.
+    jp = "このシーンの照明は本当に難しかったんですよ実は三回撮り直しましたからねえ本当に大変でした"
+    assert estimate_speech_seconds(jp) > 8.0
+    assert fit([CommentaryCue(start_seconds=0, end_seconds=4, text=jp)], [Gap(0, 4)]) == []
+
+    gen = CommentaryGenerator(
+        MovieInfo(title="Test"), persona="director", language="Japanese", client=object()
+    )
+    prompt = gen._chapter_prompt(Chapter(0, 0.0, 20.0, []), total=1, gaps=[Gap(0.0, 20.0)])
+    assert "characters" in prompt
 
 
 def test_empty_text_dropped():

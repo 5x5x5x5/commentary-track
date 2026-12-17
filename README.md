@@ -8,7 +8,7 @@ a script, a `.srt`/`.vtt` you can load as a second subtitle track, and
 (optionally) a spoken audio track you can play alongside the film.
 
 **Everything it produces is AI-generated fiction.** The "director" on the track
-is a persona written by Claude, not the real person. The script and outputs are
+is a persona written by an LLM, not the real person. The script and outputs are
 labeled accordingly.
 
 ## How it works
@@ -17,10 +17,10 @@ labeled accordingly.
 2. **Chapter** the film into ~10-minute chunks, cutting only in silences.
 3. **Find the quiet gaps** between dialogue — a real commentary shouldn't talk
    over the actors.
-4. **Plan** the whole track in one Claude call (voice, themes, running bits) so
+4. **Plan** the whole track in one LLM call (voice, themes, running bits) so
    chapters stay coherent.
-5. **Write** each chapter's commentary with Claude (structured output), with
-   every cue constrained to fit inside a quiet gap at a natural speaking rate.
+5. **Write** each chapter's commentary with structured output, with every cue
+   constrained to fit inside a quiet gap at a natural speaking rate.
 6. **Emit** `script.md`, `commentary.srt`, `commentary.vtt`, `commentary.json`,
    and optionally `commentary.wav` via local TTS.
 
@@ -151,8 +151,9 @@ pytest
 ```
 
 Layout: `srt.py` (subtitle parse/format) · `scenes.py` (chaptering + gap
-finding) · `generator.py` (Claude calls + cue fitting) · `audio.py` (TTS +
-WAV assembly) · `cli.py`.
+finding) · `providers.py` + `backends.py` (provider registry + LLM backends) ·
+`generator.py` (prompting + cue fitting) · `audio.py` (TTS + WAV assembly) ·
+`cli.py`.
 
 ## License
 

@@ -56,3 +56,31 @@ def test_quiet_gaps_capped_and_ordered():
     gaps = quiet_gaps(chapters[0], min_gap=4.0, max_gaps=5)
     assert len(gaps) == 5
     assert gaps == sorted(gaps, key=lambda g: g.start)
+
+
+def test_overlapping_cues_do_not_create_false_gaps():
+    # A long cue (10..40) spans a nested short cue (12..14) and another (25..28).
+    cues = [
+        Cue(10.0, 40.0, "song lyric"),
+        Cue(12.0, 14.0, "brief line"),
+        Cue(25.0, 28.0, "another line"),
+        Cue(50.0, 52.0, "after song"),
+    ]
+    chapters = split_chapters(cues, target_minutes=60)
+    assert chapters[0].end == 52.0
+    gaps = quiet_gaps(chapters[0], min_gap=4.0)
+    # Only 0..10 and 40..50 are actually quiet — never 14..25 or 28..40.
+    assert [(g.start, g.end) for g in gaps] == [(0.0, 10.0), (40.0, 50.0)]
+
+
+def test_split_chapters_tracks_max_end_across_overlapping_cues():
+    cues = [
+        Cue(0.0, 620.0, "very long sign"),
+        Cue(5.0, 8.0, "short line"),
+        Cue(630.0, 635.0, "next scene"),
+    ]
+    chapters = split_chapters(cues, target_minutes=10)
+    assert len(chapters) == 2
+    assert chapters[0].end == 625.0
+    assert chapters[1].start == 625.0
+    assert chapters[1].end == 635.0

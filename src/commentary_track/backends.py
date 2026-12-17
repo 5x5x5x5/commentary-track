@@ -31,11 +31,20 @@ class Backend(ABC):
         """Chapter cues as validated structured output; None if unparseable."""
 
 
+def _is_bad_request(err: Exception) -> bool:
+    """True for 400/422 client parameter errors, False for auth/rate-limit/network errors."""
+    return (
+        type(err).__name__ in ("BadRequestError", "UnprocessableEntityError")
+        or getattr(err, "status_code", None) in (400, 422)
+    )
+
+
 class AnthropicBackend(Backend):
     def __init__(self, model: str, effort: str = "high", client=None):
         self.model = model
         self.effort = effort
         self._client = client
+        self._use_thinking = True
 
     @property
     def client(self):
@@ -49,23 +58,35 @@ class AnthropicBackend(Backend):
         # Identical across chapter calls, so cache it.
         return [{"type": "text", "text": system, "cache_control": {"type": "ephemeral"}}]
 
+    def _call(self, fn, **kwargs):
+        if self._use_thinking:
+            try:
+                return fn(
+                    thinking={"type": "adaptive"},
+                    output_config={"effort": self.effort},
+                    **kwargs,
+                )
+            except Exception as err:
+                if not _is_bad_request(err):
+                    raise
+                self._use_thinking = False
+        return fn(**kwargs)
+
     def text(self, system: str, user: str, max_tokens: int) -> str:
-        response = self.client.messages.create(
+        response = self._call(
+            self.client.messages.create,
             model=self.model,
             max_tokens=max_tokens,
-            thinking={"type": "adaptive"},
-            output_config={"effort": self.effort},
             system=self._system(system),
             messages=[{"role": "user", "content": user}],
         )
         return next(b.text for b in response.content if b.type == "text")
 
     def structured(self, system: str, user: str, max_tokens: int) -> ChapterCommentary | None:
-        response = self.client.messages.parse(
+        response = self._call(
+            self.client.messages.parse,
             model=self.model,
             max_tokens=max_tokens,
-            thinking={"type": "adaptive"},
-            output_config={"effort": self.effort},
             system=self._system(system),
             messages=[{"role": "user", "content": user}],
             output_format=ChapterCommentary,
@@ -84,29 +105,49 @@ _JSON_INSTRUCTION = (
 
 
 class OpenAICompatBackend(Backend):
-    def __init__(self, provider: Provider, model: str, effort: str = "high", api_key: str | None = None):
-        from openai import OpenAI
-
-        key = api_key or os.environ.get(provider.env_key)
-        if not key:
-            raise RuntimeError(
-                f"provider {provider.name!r} needs {provider.env_key} set in the environment"
-            )
+    def __init__(
+        self,
+        provider: Provider,
+        model: str,
+        effort: str = "high",
+        api_key: str | None = None,
+        client=None,
+    ):
         self.provider = provider
         self.model = model
         self.effort = effort
-        self.client = OpenAI(api_key=key, base_url=provider.base_url)
+        self._use_reasoning = provider.name == "openai"
+        if client is not None:
+            self.client = client
+        else:
+            from openai import OpenAI
+
+            key = api_key or os.environ.get(provider.env_key)
+            if not key:
+                raise RuntimeError(
+                    f"provider {provider.name!r} needs {provider.env_key} set in the environment"
+                )
+            self.client = OpenAI(api_key=key, base_url=provider.base_url)
 
     def _create(self, messages: list[dict], max_tokens: int, **extra):
-        kwargs: dict = dict(model=self.model, messages=messages, **extra)
-        if self.provider.name == "openai":
+        if self._use_reasoning:
             # gpt-5.x are reasoning models: they take max_completion_tokens
-            # and honor reasoning_effort.
-            kwargs["max_completion_tokens"] = max_tokens
-            kwargs["reasoning_effort"] = _REASONING_EFFORT[self.effort]
-        else:
-            kwargs["max_tokens"] = max_tokens
-        return self.client.chat.completions.create(**kwargs)
+            # and honor reasoning_effort. Fall back once on 400 for non-reasoning models.
+            try:
+                return self.client.chat.completions.create(
+                    model=self.model,
+                    messages=messages,
+                    max_completion_tokens=max_tokens,
+                    reasoning_effort=_REASONING_EFFORT[self.effort],
+                    **extra,
+                )
+            except Exception as err:
+                if not _is_bad_request(err):
+                    raise
+                self._use_reasoning = False
+        return self.client.chat.completions.create(
+            model=self.model, messages=messages, max_tokens=max_tokens, **extra
+        )
 
     def text(self, system: str, user: str, max_tokens: int) -> str:
         response = self._create(
@@ -121,11 +162,13 @@ class OpenAICompatBackend(Backend):
             {"role": "user", "content": f"{user}\n\n{_JSON_INSTRUCTION}"},
         ]
         # JSON mode is the widest-compat structured path; some providers or
-        # models reject response_format entirely, so fall back to plain text
-        # plus tolerant extraction.
+        # models reject response_format with 400/422, so fall back to plain text
+        # plus tolerant extraction without retrying auth or rate-limit errors.
         try:
             response = self._create(messages, max_tokens, response_format={"type": "json_object"})
-        except Exception:
+        except Exception as err:
+            if not _is_bad_request(err):
+                raise
             response = self._create(messages, max_tokens)
         return extract_chapter_json(response.choices[0].message.content or "")
 
